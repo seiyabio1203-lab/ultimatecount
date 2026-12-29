@@ -335,6 +335,7 @@
       <button class="btn" id="btn-create">ルームを作る</button>
       <button class="btn btn-secondary" id="btn-join">合言葉で参加</button>
       <button class="btn btn-secondary" id="btn-stats">戦績・ランキング</button>
+      <button class="menu-btn bgm-btn" style="margin-top:8px">♪ オフ</button>
       <p class="muted" style="margin-top:16px;">2〜4人 / スマホ専用</p>
     </div>
 
@@ -362,6 +363,7 @@
       <div class="top-bar">
         <span id="game-room">ROOM</span>
         <span id="game-timer"></span>
+        <button class="menu-btn bgm-btn">♪ オフ</button>
         <button class="menu-btn" id="btn-menu">☰ メニュー</button>
       </div>
       <div id="pause-menu">
@@ -1128,5 +1130,50 @@
          長期使うなら上記ルールに変更を。
 
        ============================================== -->
+<script>
+  // BGM（音声ファイルなしで、その場で音を作る）
+  (() => {
+    const melody = [72,0,76,79,81,79,76,0, 74,0,77,81,79,0,74,0, 72,76,79,84,83,79,76,0, 77,76,74,71,72,0,0,0];
+    const bass = [48,55,50,57,52,55,53,43];
+    let ctx = null, timer = null, step = 0, nextTime = 0;
+    function note(midi, time, len, type, vol) {
+      const o = ctx.createOscillator(), g = ctx.createGain();
+      o.type = type;
+      o.frequency.value = 440 * Math.pow(2, (midi - 69) / 12);
+      g.gain.setValueAtTime(vol, time);
+      g.gain.exponentialRampToValueAtTime(0.001, time + len);
+      o.connect(g).connect(ctx.destination);
+      o.start(time);
+      o.stop(time + len);
+    }
+    function schedule() {
+      if (nextTime < ctx.currentTime) nextTime = ctx.currentTime + 0.05;
+      while (nextTime < ctx.currentTime + 0.5) {
+        const i = step % melody.length;
+        if (melody[i]) note(melody[i], nextTime, 0.22, "triangle", 0.08);
+        if (i % 4 === 0) note(bass[i / 4], nextTime, 0.5, "sine", 0.12);
+        nextTime += 0.22;
+        step++;
+      }
+    }
+    const buttons = document.querySelectorAll(".bgm-btn");
+    buttons.forEach(b => b.onclick = () => {
+      if (timer) {
+        clearInterval(timer);
+        timer = null;
+        ctx.suspend();
+      } else {
+        ctx = ctx || new (window.AudioContext || window.webkitAudioContext)();
+        ctx.resume();
+        schedule();
+        timer = setInterval(schedule, 150);
+      }
+      buttons.forEach(x => x.textContent = timer ? "♪ オン" : "♪ オフ");
+    });
+    document.addEventListener("visibilitychange", () => {
+      if (ctx && timer) document.hidden ? ctx.suspend() : ctx.resume();
+    });
+  })();
+</script>
 </body>
 </html>
