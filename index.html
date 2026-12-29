@@ -611,7 +611,7 @@
       const onConn = connRef.on("value", async s => {
         if (s.val() !== true) return;
         await me.child("online").onDisconnect().set(false);
-        me.transaction(p => p ? { ...p, online: true } : p);
+        me.transaction(p => p ? { ...p, online: true } : p, undefined, false); // false: 読み込み前の空の値を画面に反映しない
       });
       unsubscribers.push(() => connRef.off("value", onConn));
 
