@@ -327,9 +327,9 @@
   <div id="app">
     <!-- Title -->
     <div id="title-screen" class="screen active">
-      <div class="fan" aria-hidden="true"><b>3</b><b>7</b><b>9</b></div>
       <h1>アルティメット<br>カウントゲーム</h1>
       <p class="subtitle">スピード計算バトル</p>
+      <div id="avatar-pick" role="group" aria-label="キャラを選ぶ"></div>
       <input type="text" id="nickname" placeholder="ニックネーム" maxlength="12" value="">
       <p id="boot-msg" class="status" style="white-space:pre-wrap">プログラムが動いていません。SafariかChromeで開いてください</p>
       <button class="btn" id="btn-create">ルームを作る</button>
@@ -509,6 +509,7 @@
     // ============================================
     let myId = null;
     let myName = "";
+    let myIcon = 0;
     let roomCode = null;
     let roomRef = null;
     let isHost = false;
@@ -577,7 +578,7 @@
           host: myId,
           status: "lobby",
           players: {
-            [myId]: { name: myName, ready: true, cardsLeft: 0 }
+            [myId]: { name: myName, icon: myIcon, ready: true, cardsLeft: 0 }
           },
           createdAt: Date.now(),
           field: null,
@@ -631,7 +632,7 @@
         return;
       }
 
-      await roomRef.child("players/" + myId).set({ name: myName, ready: true, cardsLeft: 0 });
+      await roomRef.child("players/" + myId).set({ name: myName, icon: myIcon, ready: true, cardsLeft: 0 });
 
       listenRoom();
       showScreen("lobby-screen");
@@ -1173,6 +1174,201 @@
     document.addEventListener("visibilitychange", () => {
       if (ctx && timer) document.hidden ? ctx.suspend() : ctx.resume();
     });
+  })();
+</script>
+<style>
+  .opp-card { flex:1; min-width:92px; border:2px solid transparent; }
+  .opp-card .count { font-size:2rem; line-height:1.2; }
+  .opp-card .bar { height:6px; border-radius:9px; background:rgba(255,255,255,.15); overflow:hidden; }
+  .opp-card .bar i { display:block; height:100%; background:var(--accent); }
+  .opp-card.low { border-color:#ff8a65; }
+  .opp-card.low .count, .opp-card.low .bar i { color:#ff8a65; }
+  .opp-card.low .bar i { background:#ff8a65; }
+  .opp-card.changed .count { animation:cardBump .35s ease; }
+  .confetti { position:fixed; top:-12px; width:9px; height:15px; z-index:200; pointer-events:none; animation:fall linear forwards; }
+  @keyframes fall { to { transform:translateY(105vh) rotate(720deg); } }
+  #result-screen.active .winner-name { animation:winPop .7s cubic-bezier(.2,1.8,.4,1) both; }
+  @keyframes winPop { from { transform:scale(.2); opacity:0; } to { transform:scale(1); opacity:1; } }
+</style>
+<script>
+  // 効果音と演出
+  (() => {
+    let ac = null;
+    document.addEventListener("pointerdown", () => {
+      ac = ac || new (window.AudioContext || window.webkitAudioContext)();
+      ac.resume();
+    });
+    function tones(freqs, gap, len, type = "triangle") {
+      if (!ac) return;
+      freqs.forEach((f, i) => {
+        const o = ac.createOscillator(), g = ac.createGain(), t = ac.currentTime + i * gap;
+        o.type = type;
+        o.frequency.value = f;
+        g.gain.setValueAtTime(0.2, t);
+        g.gain.exponentialRampToValueAtTime(0.001, t + len);
+        o.connect(g).connect(ac.destination);
+        o.start(t);
+        o.stop(t + len);
+      });
+    }
+
+    let round = null, fieldId = null, hand = 0, endedRound = null;
+    const counts = {};
+    const baseUpdate = updateGameUI;
+    updateGameUI = function () {
+      baseUpdate();
+      if (!gameState || gameState.status !== "playing") return;
+      const fresh = round !== gameState.roundId;
+      if (fresh) { round = gameState.roundId; Object.keys(counts).forEach(k => delete counts[k]); }
+      else if (gameState.field?.id !== fieldId) tones([520, 880], 0.06, 0.12);   // 誰かがカードを出した
+      else if (myHand.length > hand) tones([330], 0, 0.1, "sine");              // 引いた
+      fieldId = gameState.field?.id;
+      hand = myHand.length;
+
+      const others = Object.entries(gameState.players || {}).filter(([id, p]) => id !== myId && p.name);
+      const start = Math.floor(72 / (others.length + 1));
+      document.querySelectorAll(".opp-card").forEach((el, i) => {
+        if (!others[i]) return;
+        const [id, p] = others[i], n = p.cardsLeft ?? 0;
+        el.classList.toggle("low", n <= 3);
+        if (id in counts && counts[id] !== n) el.classList.add("changed");
+        if (n <= 3 && counts[id] > 3) { toast(`${p.name}さん、あと${n}枚！`); tones([988, 988], 0.14, 0.1, "square"); }
+        counts[id] = n;
+        el.lastChild.textContent = p.online === false ? "接続切れ" : n === 1 ? "リーチ！" : "残り";
+        const bar = document.createElement("div");
+        bar.className = "bar";
+        bar.innerHTML = "<i></i>";
+        bar.firstChild.style.width = Math.min(100, n / start * 100) + "%";
+        el.appendChild(bar);
+      });
+    };
+
+    const baseResult = showResult;
+    showResult = function () {
+      baseResult();
+      if (endedRound === gameState.roundId) return;
+      endedRound = gameState.roundId;
+      if (gameState.winner !== myId) return tones([392, 330, 262], 0.2, 0.35, "sine");
+      tones([523, 659, 784, 1047, 784, 1047], 0.13, 0.4);
+      const colors = ["#2563eb", "#eab308", "#dc2626", "#fbf6e9"];
+      for (let i = 0; i < 90; i++) {
+        const c = document.createElement("div");
+        c.className = "confetti";
+        c.style.left = Math.random() * 100 + "vw";
+        c.style.background = colors[i % 4];
+        c.style.animationDuration = 2 + Math.random() * 2 + "s";
+        c.style.animationDelay = Math.random() * 0.8 + "s";
+        document.body.appendChild(c);
+        setTimeout(() => c.remove(), 5000);
+      }
+    };
+  })();
+</script>
+<style>
+  #title-screen { justify-content:safe center; }
+  #avatar-pick { display:grid; grid-template-columns:repeat(4,64px); gap:10px; justify-content:center; margin-bottom:6px; }
+  .ava { overflow:hidden; padding:0; width:48px; height:48px; flex:none; border-radius:50%; display:inline-grid; place-items:center; font-size:1.6rem; border:2px solid #fbf6e9; vertical-align:middle; }
+  #avatar-pick .ava { width:64px; height:64px; font-size:2rem; cursor:pointer; padding:0; opacity:.55; }
+  #avatar-pick .ava.on { opacity:1; border:4px solid var(--accent); transform:scale(1.08); }
+  .player-item .ava { margin-right:10px; }
+  .player-item span:nth-of-type(2) { flex:1; text-align:left; }
+  .winner-name .ava { display:grid; width:96px; height:96px; font-size:3.6rem; margin:0 auto 10px; }
+</style>
+<script>
+  // キャラアイコン
+  (() => {
+    // [名前, 背景, 髪, 目, 服, 後ろ髪, 前髪, かっこいい系, 飾り]
+    const AVATARS = [
+      ["ももか","#ffd1e1","#f27ba5","#b8326b","#fff","twin",0,false,"ribbon"],
+      ["そら","#c9ecff","#5ab0e8","#1769aa","#31548f","bob",0,false,"star"],
+      ["ひまり","#fff0b8","#f2b84b","#8a5a00","#e8604c","pony",2,false,"ribbon"],
+      ["るな","#e4d6ff","#8f73d9","#5b36b0","#3b2a66","long",0,false,"crown"],
+      ["レン","#24324f","#1f2430","#5fd0ff","#111827","short",1,true,"phones"],
+      ["カイ","#4a1520","#d63a3a","#ffc94d","#1f1f1f","short",1,true,""],
+      ["ユキ","#1d4a4f","#e8eef5","#3ddbc0","#243447","long",2,true,"glasses"],
+      ["クロ","#2d2540","#3a2f55","#ff5d73","#0f0c18","pony",2,true,"patch"]
+    ];
+    const BACK = {
+      twin: '<ellipse cx="17" cy="60" rx="11" ry="25"/><ellipse cx="83" cy="60" rx="11" ry="25"/><circle cx="50" cy="42" r="29"/>',
+      bob: '<path d="M21 45Q20 12 50 12T79 45L82 73Q66 80 50 70Q34 80 18 73Z"/>',
+      long: '<path d="M22 45Q20 12 50 12T78 45L86 95H14Z"/>',
+      pony: '<ellipse cx="78" cy="45" rx="12" ry="30" transform="rotate(-28 78 45)"/><circle cx="50" cy="42" r="28"/>',
+      short: '<circle cx="50" cy="42" r="28"/>'
+    };
+    const FRONT = [
+      "M25 50Q21 16 50 15T75 50L70 39L65 44L59 36L51 43L43 36L36 44L31 39Z",
+      "M24 48L19 29L31 30L29 13L43 20L53 6L60 19L77 12L72 28L84 32L75 50L68 35L62 47L54 32L45 46L40 34L30 45Z",
+      "M25 57Q17 15 52 15Q81 16 76 54L69 35Q55 46 32 49Q41 41 43 33Q32 40 25 57Z"
+    ];
+    const DECO = {
+      ribbon: '<path d="M68 22L55 14V31ZM68 22L82 13V30Z" fill="#e5345f"/><circle cx="68" cy="22" r="4" fill="#b81f48"/>',
+      star: '<path d="M70 22l3 6 7 1-5 5 1 7-6-3-6 3 1-7-5-5 7-1z" fill="#ffd53d"/>',
+      crown: '<path d="M38 17L36 3L44 10L50 1L56 10L64 3L62 17Z" fill="#ffd53d"/>',
+      phones: '<path d="M23 50Q20 10 50 10T77 50" fill="none" stroke="#5fd0ff" stroke-width="5"/><rect x="17" y="45" width="11" height="20" rx="5" fill="#5fd0ff"/><rect x="72" y="45" width="11" height="20" rx="5" fill="#5fd0ff"/>',
+      glasses: '<g fill="none" stroke="#222" stroke-width="1.8"><rect x="30" y="47" width="17" height="13" rx="4"/><rect x="53" y="47" width="17" height="13" rx="4"/><path d="M47 52h6"/></g>',
+      patch: '<path d="M27 38L74 58" stroke="#111" stroke-width="2"/><ellipse cx="61" cy="54" rx="9" ry="8" fill="#111"/>'
+    };
+    function face(i) {
+      const [, bg, hair, eye, cloth, back, front, cool, deco] = AVATARS[i];
+      const eyes = [39, 61].map(x => cool
+        ? `<path d="M${x-7} 51L${x+7} 52L${x+3} 58L${x-4} 57Z" fill="#fff"/><circle cx="${x}" cy="54" r="3.3" fill="${eye}"/><path d="M${x-8} ${x<50?49:52}L${x+8} ${x<50?52:49}" stroke="#1b1b24" stroke-width="2.6"/>`
+        : `<ellipse cx="${x}" cy="54" rx="6.5" ry="8.5" fill="${eye}"/><ellipse cx="${x}" cy="55" rx="3" ry="4.5" fill="#20142a"/><circle cx="${x-2}" cy="50" r="2.6" fill="#fff"/><path d="M${x-8} 49Q${x} 41 ${x+8} 49" fill="none" stroke="#2a1b2e" stroke-width="2.4"/>`).join("");
+      return `<svg viewBox="0 0 100 100" width="100%" height="100%" aria-hidden="true"><rect width="100" height="100" fill="${bg}"/>
+        <g fill="${hair}">${BACK[back]}</g>
+        <path d="M18 102Q22 80 50 80T82 102Z" fill="${cloth}"/>
+        <path d="M43 70h14v14q-7 7-14 0z" fill="#f2c3a5"/>
+        <path d="M27 45Q27 22 50 22T73 45Q73 70 50 82Q27 70 27 45Z" fill="#ffe0c7"/>
+        ${eyes}
+        ${cool ? "" : '<g fill="#ff8fa3" opacity=".55"><ellipse cx="33" cy="65" rx="5" ry="3"/><ellipse cx="67" cy="65" rx="5" ry="3"/></g>'}
+        <path d="${cool ? "M45 71Q52 72 57 68" : "M44 68Q50 75 56 68"}" fill="none" stroke="#8a3b45" stroke-width="2.2" stroke-linecap="round"/>
+        <path d="${FRONT[front]}" fill="${hair}"/>${DECO[deco] || ""}</svg>`;
+    }
+    function avatar(i, tag = "span") {
+      const k = AVATARS[i] ? i : 0;
+      const el = document.createElement(tag);
+      el.className = "ava";
+      el.title = AVATARS[k][0];
+      el.setAttribute("aria-label", AVATARS[k][0]);
+      el.innerHTML = face(k);
+      return el;
+    }
+    try { myIcon = Number(localStorage.getItem("ucg_icon")) || 0; } catch (_) {}
+    const pick = document.getElementById("avatar-pick");
+    AVATARS.forEach((_, i) => {
+      const b = avatar(i, "button");
+      b.type = "button";
+      b.classList.toggle("on", i === myIcon);
+      b.onclick = () => {
+        myIcon = i;
+        try { localStorage.setItem("ucg_icon", i); } catch (_) {}
+        [...pick.children].forEach((x, k) => x.classList.toggle("on", k === i));
+      };
+      pick.appendChild(b);
+    });
+
+    const lobby = updateLobbyUI;
+    updateLobbyUI = function () {
+      lobby();
+      const players = Object.values(gameState?.players || {}).filter(p => p.name);
+      document.querySelectorAll(".player-item").forEach((el, i) => el.prepend(avatar(players[i]?.icon)));
+    };
+
+    const game = updateGameUI;
+    updateGameUI = function () {
+      game();
+      if (!gameState || gameState.status !== "playing") return;
+      const others = Object.entries(gameState.players || {}).filter(([id, p]) => id !== myId && p.name);
+      document.querySelectorAll(".opp-card").forEach((el, i) => el.prepend(avatar(others[i]?.[1].icon)));
+      const info = document.querySelector(".my-info");
+      info.querySelector(".ava")?.remove();
+      info.prepend(avatar(gameState.players[myId]?.icon));
+    };
+
+    const result = showResult;
+    showResult = function () {
+      result();
+      document.getElementById("winner-name").prepend(avatar(gameState.players?.[gameState.winner]?.icon));
+    };
   })();
 </script>
 </body>
