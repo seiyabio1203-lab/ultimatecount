@@ -288,12 +288,46 @@
     }
 
     .loading { text-align: center; padding: 40px; color: var(--muted); }
+    #targets { display: none; }
+    .menu-btn { background: #334155; color: var(--text); border: none; border-radius: 10px; padding: 10px 14px; font-weight: 700; font-size: 0.95rem; }
+    #pause-menu { display: none; position: fixed; inset: 0; z-index: 50; background: rgba(11,16,32,.97); flex-direction: column; justify-content: center; padding: 28px; text-align: center; }
+  </style>
+  <link href="https://fonts.googleapis.com/css2?family=M+PLUS+Rounded+1c:wght@500;700;900&display=swap" rel="stylesheet">
+  <style>
+    :root { --bg:#0e3b32; --card-bg:#0a2b25; --accent:#f2cc6b; --text:#fbf6e9; --muted:#b5cec3; }
+    html, body { background: radial-gradient(circle at 50% 35%, #1b6050, #0e3b32 55%, #071f1a); font-family: "M PLUS Rounded 1c", "Hiragino Maru Gothic ProN", sans-serif; }
+    h1 { font-weight:900; letter-spacing:.02em; text-shadow:0 4px 0 rgba(0,0,0,.3); }
+    #title-screen { overflow-y:auto; }
+    .fan { display:flex; margin-bottom:20px; }
+    .fan b { width:60px; height:84px; margin:0 -6px; border-radius:10px; border:4px solid #fbf6e9; display:grid; place-items:center; font-size:2rem; box-shadow:0 8px 18px rgba(0,0,0,.4); }
+    .fan b:nth-child(1) { background:#2563eb; transform:rotate(-14deg) translateY(8px); }
+    .fan b:nth-child(2) { background:#eab308; color:#231a00; z-index:1; }
+    .fan b:nth-child(3) { background:#dc2626; transform:rotate(14deg) translateY(8px); }
+    .btn { background:linear-gradient(#ffe39a,#e9b949); color:#2b1d00; border-radius:999px; box-shadow:0 4px 0 #8d6a1d; font-family:inherit; }
+    .btn:active { transform:translateY(3px); box-shadow:0 1px 0 #8d6a1d; }
+    .btn-secondary { background:transparent; color:var(--text); border:2px solid rgba(251,246,233,.4); box-shadow:none; }
+    .btn-danger { background:#c2362f; color:#fff; box-shadow:0 4px 0 #761c18; }
+    input { font-family:inherit; border-color:rgba(251,246,233,.25); }
+    .status, .menu-btn, .draw-btn { background:rgba(0,0,0,.3); font-family:inherit; }
+    .menu-btn, .draw-btn { border:1px solid rgba(242,204,107,.5); border-radius:999px; }
+    .draw-btn { padding:13px; color:var(--accent); }
+    .room-code-display { border:2px dashed var(--accent); }
+    .opp-card { border:1px solid rgba(251,246,233,.15); }
+    .field-area { margin:6px 0 10px; border:3px solid rgba(242,204,107,.35); border-radius:999px / 45%; background:rgba(255,255,255,.04); }
+    .field-card { width:128px; height:176px; border:6px solid #fbf6e9; box-shadow:0 14px 28px rgba(0,0,0,.5); }
+    .card { border:4px solid #fbf6e9; }
+    .card .num, .field-card .big-num { font-weight:900; text-shadow:0 2px 0 rgba(0,0,0,.2); }
+    .card .mod-small, .field-card .mod { background:rgba(0,0,0,.22); border-radius:999px; padding:0 9px; }
+    .my-area { border-top:2px solid rgba(242,204,107,.45); }
+    #pause-menu { background:rgba(7,31,26,.97); }
+    #toast { background:#fbf6e9; color:#14362e; }
   </style>
 </head>
 <body>
   <div id="app">
     <!-- Title -->
     <div id="title-screen" class="screen active">
+      <div class="fan" aria-hidden="true"><b>3</b><b>7</b><b>9</b></div>
       <h1>アルティメット<br>カウントゲーム</h1>
       <p class="subtitle">スピード計算バトル</p>
       <input type="text" id="nickname" placeholder="ニックネーム" maxlength="12" value="">
@@ -328,6 +362,13 @@
       <div class="top-bar">
         <span id="game-room">ROOM</span>
         <span id="game-timer"></span>
+        <button class="menu-btn" id="btn-menu">☰ メニュー</button>
+      </div>
+      <div id="pause-menu">
+        <h1>中断中</h1>
+        <p class="muted" id="pause-by"></p>
+        <button class="btn" id="btn-resume">ゲームを再開</button>
+        <button class="btn btn-danger" id="btn-quit">ゲームをやめる</button>
       </div>
       <div class="opponents" id="opponents"></div>
       <div class="field-area">
@@ -756,17 +797,49 @@
       document.getElementById("draw-count").textContent = myDraw.length;
       document.getElementById("btn-draw").disabled = myDraw.length === 0;
       document.getElementById("game-room").textContent = `ROOM ${roomCode}`;
+      document.getElementById("pause-menu").style.display = gameState.pausedAt ? "flex" : "none";
+      document.getElementById("pause-by").textContent = gameState.pausedAt ? `${gameState.pausedBy}さんがメニューを開きました` : "";
+      if (!gameState.pausedAt) resetQuit();
       updateTimer();
     }
 
     function updateTimer() {
-      if (gameState?.status === "playing" && gameState.startedAt) {
+      if (gameState?.status === "playing" && gameState.startedAt && !gameState.pausedAt) {
         const seconds = Math.max(0, Math.floor((Date.now() - gameState.startedAt) / 1000));
         document.getElementById("game-timer").textContent = `${String(Math.floor(seconds/60)).padStart(2,"0")}:${String(seconds%60).padStart(2,"0")}`;
       }
     }
 
     setInterval(updateTimer, 1000);
+
+    async function setPaused(pause) {
+      if (!roomRef) return;
+      try {
+        await roomRef.transaction(current => {
+          if (!current) return current;
+          if (current.status !== "playing" || !!current.pausedAt === pause) return;
+          if (pause) return { ...current, pausedAt: Date.now(), pausedBy: myName };
+          const { pausedAt, pausedBy, ...rest } = current;
+          return { ...rest, startedAt: current.startedAt + (Date.now() - pausedAt) };
+        }, undefined, false);
+      } catch (e) {
+        console.error(e);
+        toast("通信を確認してください");
+      }
+    }
+
+    let quitArmed = false;
+    function resetQuit() {
+      quitArmed = false;
+      document.getElementById("btn-quit").textContent = "ゲームをやめる";
+    }
+    document.getElementById("btn-menu").onclick = () => setPaused(true);
+    document.getElementById("btn-resume").onclick = () => setPaused(false);
+    document.getElementById("btn-quit").onclick = e => {
+      if (quitArmed) { resetQuit(); leaveToTitle(); return; }
+      quitArmed = true;
+      e.target.textContent = "もう一度押すと退出します";
+    };
 
     function isActive(p) { return !!p && !!p.name && p.online !== false; }
 
@@ -829,7 +902,7 @@
       actionBusy = true;
       try {
         const result = await roomRef.transaction(current => {
-          if (!current || current.status !== "playing" || !current.playerData || !current.playerData[myId]) return;
+          if (!current || current.status !== "playing" || current.pausedAt || !current.playerData || !current.playerData[myId]) return;
           const player = current.playerData[myId];
           const hand = [...(player.hand || [])];
           const draw = [...(player.draw || [])];
@@ -875,7 +948,7 @@
       actionBusy = true;
       try {
         const result = await roomRef.transaction(current => {
-          if (!current || current.status !== "playing" || !current.playerData || !current.playerData[myId]) return;
+          if (!current || current.status !== "playing" || current.pausedAt || !current.playerData || !current.playerData[myId]) return;
           const player = current.playerData[myId];
           const draw = [...(player.draw || [])];
           if (!draw.length) return;
