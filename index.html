@@ -793,19 +793,16 @@
       return { ...current, field: { value, mod: c.mod, id: "r-" + Date.now() } };
     }
 
+    let shownCards = new Set();
+
     function renderHand() {
       const handEl = document.getElementById("hand");
       handEl.innerHTML = "";
       if (!gameState || !gameState.field) return;
 
-      const [t1, t2] = getTargets(gameState.field.value, gameState.field.mod);
-      const totalLeft = myHand.length + myDraw.length;
-
       myHand.forEach((card, idx) => {
         const el = document.createElement("div");
         el.className = "card " + cardColor(card.mod);
-        const isPlayable = (card.value === t1 || card.value === t2) || (totalLeft === 1);
-        if (isPlayable) el.classList.add("playable");
         const num = document.createElement("div");
         num.className = "num";
         num.textContent = card.value;
@@ -813,16 +810,22 @@
         mod.className = "mod-small";
         mod.textContent = `±${card.mod}`;
         el.append(num, mod);
-        el.classList.add("pop");
+        if (!shownCards.has(card.id)) el.classList.add("pop");
         el.onclick = () => playCard(idx);
         handEl.appendChild(el);
       });
+      shownCards = new Set(myHand.map(c => c.id));
     }
 
     async function playCard(handIndex) {
       if (actionBusy || !gameState || gameState.status !== "playing") return;
       const selected = myHand[handIndex];
       if (!selected) return;
+      const targets = getTargets(gameState.field.value, gameState.field.mod);
+      if (myHand.length + myDraw.length > 1 && !targets.includes(selected.value)) {
+        toast("その数字は出せないよ");
+        return;
+      }
       actionBusy = true;
       try {
         const result = await roomRef.transaction(current => {
