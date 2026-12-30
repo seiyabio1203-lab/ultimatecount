@@ -1888,5 +1888,120 @@
     };
   })();
 </script>
+<style>
+  #cpu-box { width:100%; display:flex; gap:6px; align-items:center; margin:4px 0; }
+  #cpu-box .btn { flex:1; margin:0 !important; }
+  #cpu-box select { padding:8px 4px; font-size:.85rem; }
+  body.cpu-mode #lobby-screen .room-code-display + p { display:none; }
+</style>
+<script>
+  // CPU対戦（端末の中だけに「ルーム」を作るので通信しない）
+  (() => {
+    const copy = v => v == null ? null : JSON.parse(JSON.stringify(v));
+    function localRoom(initial) {
+      const root = { room: initial }, subs = [];
+      const read = path => path.reduce((o, k) => o?.[k], root) ?? null;
+      const snap = path => { const v = copy(read(path)); return { val: () => v, exists: () => v != null }; };
+      function write(path, value) {
+        let o = root;
+        path.slice(0, -1).forEach(k => o = o[k] ??= {});
+        if (value == null) delete o[path.at(-1)];
+        else o[path.at(-1)] = copy(value);
+        // CPUはいつでも再戦OK
+        Object.values(root.room?.players || {}).forEach(p => { if (p.cpu) p.ready = true; });
+        subs.forEach(f => f());
+      }
+      const ref = path => ({
+        child: c => ref([...path, ...c.split("/")]),
+        on: (_, cb) => { const f = () => cb(snap(path)); subs.push(f); setTimeout(f); return f; },
+        off: (_, f) => { const i = subs.indexOf(f); if (i >= 0) subs.splice(i, 1); },
+        once: async () => snap(path),
+        set: async v => write(path, v),
+        remove: async () => write(path, null),
+        onDisconnect: () => ({ set: async () => {}, cancel: async () => {} }),
+        transaction: async fn => {
+          const next = fn(copy(read(path)));
+          if (next !== undefined) write(path, next);
+          return { committed: next !== undefined, snapshot: snap(path) };
+        }
+      });
+      return ref(["room"]);
+    }
+
+    const box = document.createElement("div");
+    box.id = "cpu-box";
+    box.innerHTML = '<button class="btn btn-secondary" id="btn-cpu">CPUと対戦</button><select id="cpu-count" aria-label="CPUの人数"><option value="1">1体</option><option value="2">2体</option><option value="3">3体</option></select><select id="cpu-level" aria-label="CPUの強さ"><option value="4500">よわい</option><option value="3000" selected>ふつう</option><option value="1700">つよい</option></select>';
+    const title = document.getElementById("title-screen");
+    title.insertBefore(box, document.getElementById("btn-stats"));
+
+    let timer = null;
+    function move(room, id) {
+      room.transaction(c => {
+        const me = c?.playerData?.[id];
+        if (!c || c.status !== "playing" || c.pausedAt || !me) return;
+        const hand = [...(me.hand || [])], draw = [...(me.draw || [])];
+        const targets = getTargets(c.field.value, c.field.mod);
+        const i = hand.length + draw.length === 1 ? 0 : hand.findIndex(x => targets.includes(x.value));
+        const next = { ...c, playerData: { ...c.playerData }, players: { ...c.players } };
+        let card = null;
+        if (i >= 0 && hand.length) card = hand.splice(i, 1)[0];
+        else if (draw.length) hand.push(draw.pop());
+        else return;
+        next.playerData[id] = { ...me, hand, draw };
+        next.players[id] = { ...c.players[id], cardsLeft: hand.length + draw.length };
+        if (!card) return next;
+        next.field = card;
+        next.lastBy = id;
+        if (!hand.length && !draw.length) Object.assign(next, { status: "finished", winner: id, winnerName: c.players[id].name, finishedAt: Date.now() });
+        else applyChain(next, id, card);
+        return next;
+      });
+    }
+
+    document.getElementById("btn-cpu").onclick = () => {
+      const count = Number(document.getElementById("cpu-count").value);
+      const speed = Number(document.getElementById("cpu-level").value);
+      myName = document.getElementById("nickname").value.trim() || "あなた";
+      myId = "me";
+      isHost = true;
+      roomCode = "CPU対戦";
+      const players = { me: { name: myName, icon: myIcon, ready: true, cardsLeft: 0 } };
+      [["CPUレン", 4], ["CPUユキ", 6], ["CPUそら", 1]].slice(0, count).forEach(([name, icon], k) => {
+        players["cpu" + k] = { name, icon, ready: true, cardsLeft: 0, cpu: true };
+      });
+      const room = localRoom({ status: "lobby", host: "me", players, createdAt: Date.now() });
+      roomRef = room;
+      document.body.classList.add("cpu-mode");
+      document.getElementById("lobby-code").textContent = roomCode;
+      showScreen("lobby-screen");
+      listenRoom();
+      sessionStorage.removeItem("ucg_session");
+
+      clearInterval(timer);
+      const wait = {};
+      let fieldId = null;
+      const delay = () => Date.now() + speed * (0.7 + Math.random() * 0.6);
+      timer = setInterval(() => {
+        if (roomRef !== room) {
+          clearInterval(timer);
+          document.body.classList.remove("cpu-mode");
+          return;
+        }
+        const g = gameState;
+        if (g?.status !== "playing" || g.pausedAt) { Object.keys(wait).forEach(k => delete wait[k]); return; }
+        const changed = g.field.id !== fieldId;
+        fieldId = g.field.id;
+        Object.keys(g.players).filter(id => g.players[id].cpu).forEach(id => {
+          // 場が変わった直後は、考え直す時間をとる
+          if (!wait[id]) wait[id] = delay() + 1000;
+          else if (changed) wait[id] = Math.max(wait[id], Date.now() + speed * 0.6);
+          if (Date.now() < wait[id]) return;
+          wait[id] = delay();
+          move(room, id);
+        });
+      }, 200);
+    };
+  })();
+</script>
 </body>
 </html>
