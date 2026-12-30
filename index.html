@@ -332,8 +332,8 @@
       <div id="avatar-pick" role="group" aria-label="キャラを選ぶ"></div>
       <input type="text" id="nickname" placeholder="ニックネーム" maxlength="12" value="">
       <p id="boot-msg" class="status" style="white-space:pre-wrap">プログラムが動いていません。SafariかChromeで開いてください</p>
-      <button class="btn" id="btn-create">ルームを作る</button>
-      <button class="btn btn-secondary" id="btn-join">合言葉で参加</button>
+      <input type="text" id="room-word" placeholder="合言葉を決めて入力（例：ねこ123）" maxlength="12" autocomplete="off">
+      <button class="btn" id="btn-create">この合言葉で遊ぶ</button>
       <button class="btn btn-secondary" id="btn-stats">戦績・ランキング</button>
       <button class="menu-btn bgm-btn" style="margin-top:8px">♪ オフ</button>
       <p class="muted" style="margin-top:16px;">2〜4人 / スマホ専用</p>
@@ -564,13 +564,13 @@
       return true;
     }
 
-    async function createRoom() {
+    async function createRoom(wanted) {
       if (!checkFirebase()) return;
       
       try {
         myName = document.getElementById("nickname").value.trim() || "プレイヤー";
         myId = "p_" + Math.random().toString(36).slice(2, 10);
-        roomCode = generateCode();
+        roomCode = wanted;
         isHost = true;
 
         roomRef = db.ref("rooms/" + roomCode);
@@ -588,7 +588,13 @@
         
         toast("ルーム作成中...");
         const slow = setTimeout(() => showError("サーバーから応答がありません。通信とFirebaseの設定を確認してください"), 8000);
-        await roomRef.set(roomData).finally(() => clearTimeout(slow));
+        const made = await roomRef.transaction(cur => {
+          const ps = Object.values(cur?.players || {});
+          // 使用中（接続中の人がいる、または作って10分以内）なら上書きしない
+          if (ps.length && (ps.some(isActive) || Date.now() - cur.createdAt < 600000)) return;
+          return roomData;
+        }, undefined, false).finally(() => clearTimeout(slow));
+        if (!made.committed) return joinRoom(wanted);
         document.getElementById("boot-msg").style.display = "none";
 
         listenRoom();
@@ -602,14 +608,10 @@
       }
     }
 
-    async function joinRoom() {
+    async function joinRoom(wanted) {
       if (!checkFirebase()) return;
       try {
-      const code = document.getElementById("join-code").value.trim().toUpperCase();
-      if (code.length < 4) {
-        toast("合言葉を正しく入力してね");
-        return;
-      }
+      const code = wanted;
       myName = document.getElementById("nickname").value.trim() || "プレイヤー";
       myId = "p_" + Math.random().toString(36).slice(2, 10);
       roomCode = code;
@@ -920,6 +922,7 @@
           const next = {
             ...current,
             field: isLast ? { value: card.value, mod: card.mod, id: card.id, last: true } : card,
+            lastBy: myId,
             playerData: { ...current.playerData, [myId]: { ...player, hand, draw } },
             players: { ...current.players, [myId]: { ...current.players[myId], cardsLeft: hand.length + draw.length } }
           };
@@ -1073,20 +1076,23 @@
     // ============================================
     //  イベント
     // ============================================
-    document.getElementById("btn-create").onclick = createRoom;
-    document.getElementById("btn-join").onclick = () => {
-      showScreen("join-screen");
-      document.getElementById("join-code").value = "";
-      document.getElementById("join-code").focus();
+    let entering = false;
+    document.getElementById("btn-create").onclick = async () => {
+      const word = document.getElementById("room-word").value.normalize("NFKC").trim().toUpperCase();
+      if (word.length < 2 || /[.#$\[\]\/]/.test(word)) return toast("合言葉は2文字以上（記号 . # $ [ ] / 以外）");
+      if (entering) return;
+      entering = true;
+      try { await createRoom(word); } finally { entering = false; }
     };
-    document.getElementById("btn-do-join").onclick = joinRoom;
-    document.getElementById("btn-back-join").onclick = () => showScreen("title-screen");
     document.getElementById("btn-start").onclick = startGame;
     document.getElementById("btn-leave-lobby").onclick = leaveToTitle;
     document.getElementById("btn-draw").onclick = drawCard;
     document.getElementById("btn-again").onclick = () => {
-      // 同じルームで再戦はシンプルにタイトルへ
-      leaveToTitle();
+      roomRef?.transaction(c => {
+        if (!c) return c;
+        if (c.status !== "finished") return;
+        return { ...c, status: "lobby", field: null, playerData: null, winner: null, winnerName: null, lastBy: null, createdAt: Date.now() };
+      }, undefined, false);
     };
     document.getElementById("btn-home").onclick = leaveToTitle;
     document.getElementById("btn-stats").onclick = () => { renderStats(); showScreen("stats-screen"); };
@@ -1310,18 +1316,20 @@
     };
     function face(i) {
       const [, bg, hair, eye, cloth, back, front, cool, deco] = AVATARS[i];
-      const eyes = [39, 61].map(x => cool
-        ? `<path d="M${x-7} 51L${x+7} 52L${x+3} 58L${x-4} 57Z" fill="#fff"/><circle cx="${x}" cy="54" r="3.3" fill="${eye}"/><path d="M${x-8} ${x<50?49:52}L${x+8} ${x<50?52:49}" stroke="#1b1b24" stroke-width="2.6"/>`
-        : `<ellipse cx="${x}" cy="54" rx="6.5" ry="8.5" fill="${eye}"/><ellipse cx="${x}" cy="55" rx="3" ry="4.5" fill="#20142a"/><circle cx="${x-2}" cy="50" r="2.6" fill="#fff"/><path d="M${x-8} 49Q${x} 41 ${x+8} 49" fill="none" stroke="#2a1b2e" stroke-width="2.4"/>`).join("");
+      const eyes = [38, 62].map(x => cool
+        ? `<ellipse cx="${x}" cy="56" rx="6" ry="6.5" fill="${eye}"/><circle cx="${x}" cy="57" r="3" fill="#20142a"/><circle cx="${x-2}" cy="53.5" r="2.2" fill="#fff"/><path d="M${x-8} ${x<50?48:51}Q${x} 47 ${x+8} ${x<50?51:48}" fill="none" stroke="#2a1b2e" stroke-width="3" stroke-linecap="round"/>`
+        : `<ellipse cx="${x}" cy="56" rx="7.5" ry="10" fill="#2a1b2e"/><ellipse cx="${x}" cy="58" rx="6" ry="7.5" fill="${eye}"/><ellipse cx="${x}" cy="56" rx="3" ry="4" fill="#20142a"/><circle cx="${x-2.5}" cy="51" r="3.2" fill="#fff"/><circle cx="${x+3}" cy="61" r="1.6" fill="#fff"/><path d="M${x-9} 49Q${x} 41 ${x+9} 49" fill="none" stroke="#2a1b2e" stroke-width="2.6" stroke-linecap="round"/>`).join("");
       return `<svg viewBox="0 0 100 100" width="100%" height="100%" aria-hidden="true"><rect width="100" height="100" fill="${bg}"/>
+        <circle cx="14" cy="18" r="3" fill="#fff" opacity=".7"/><circle cx="88" cy="28" r="2" fill="#fff" opacity=".7"/>
         <g fill="${hair}">${BACK[back]}</g>
-        <path d="M18 102Q22 80 50 80T82 102Z" fill="${cloth}"/>
-        <path d="M43 70h14v14q-7 7-14 0z" fill="#f2c3a5"/>
-        <path d="M27 45Q27 22 50 22T73 45Q73 70 50 82Q27 70 27 45Z" fill="#ffe0c7"/>
+        <path d="M22 102Q26 82 50 82T78 102Z" fill="${cloth}"/>
+        <path d="M44 72h12v12q-6 6-12 0z" fill="#f6c9ab"/>
+        <path d="M26 47Q26 22 50 22T74 47Q75 66 62 75Q56 81 50 81T38 75Q25 66 26 47Z" fill="#ffe4d0"/>
         ${eyes}
-        ${cool ? "" : '<g fill="#ff8fa3" opacity=".55"><ellipse cx="33" cy="65" rx="5" ry="3"/><ellipse cx="67" cy="65" rx="5" ry="3"/></g>'}
-        <path d="${cool ? "M45 71Q52 72 57 68" : "M44 68Q50 75 56 68"}" fill="none" stroke="#8a3b45" stroke-width="2.2" stroke-linecap="round"/>
-        <path d="${FRONT[front]}" fill="${hair}"/>${DECO[deco] || ""}</svg>`;
+        <g fill="#ff7f9c" opacity="${cool ? ".25" : ".6"}"><ellipse cx="31" cy="67" rx="6" ry="3.5"/><ellipse cx="69" cy="67" rx="6" ry="3.5"/></g>
+        ${cool ? '<path d="M45 72Q51 75 57 70" fill="none" stroke="#8a3b45" stroke-width="2.2" stroke-linecap="round"/>' : '<path d="M45 69Q50 71 55 69Q54 76 50 76T45 69Z" fill="#c84a62"/>'}
+        <path d="${FRONT[front]}" fill="${hair}"/>
+        <path d="M33 27Q44 19 61 23" fill="none" stroke="#fff" stroke-width="3.5" stroke-linecap="round" opacity=".45"/>${DECO[deco] || ""}</svg>`;
     }
     function avatar(i, tag = "span") {
       const k = AVATARS[i] ? i : 0;
@@ -1368,6 +1376,115 @@
     showResult = function () {
       result();
       document.getElementById("winner-name").prepend(avatar(gameState.players?.[gameState.winner]?.icon));
+    };
+  })();
+</script>
+<style>
+  .field-card.blue { background:linear-gradient(145deg,#2f74f0,#1d4ed8); color:#fff; }
+  .field-card.yellow { background:linear-gradient(145deg,#f5c21b,#d99a06); color:#231a00; }
+  .field-card.red { background:linear-gradient(145deg,#ee3b3b,#b91c1c); color:#fff; }
+  .opponents { flex-shrink:0; }
+  .opp-card { padding:5px 8px; } .opp-card .count { font-size:1.5rem; }
+  .field-area { min-height:0; overflow:hidden; }
+  .field-card { flex-shrink:0; height:min(176px,23vh); }
+  .hand { max-height:26vh; }
+  .my-area, .top-bar { flex-shrink:0; }
+  .my-info .ava { width:56px; height:56px; border:3px solid var(--accent); }
+  #room-word { text-align:center; }
+  .room-code-display { overflow-wrap:anywhere; }
+  .fly { position:fixed; z-index:120; width:128px; height:176px; margin:0; pointer-events:none; }
+  .fly .ava { position:absolute; top:-22px; left:-18px; width:56px; height:56px; }
+  .banner { position:fixed; left:0; right:0; top:30%; z-index:130; pointer-events:none; text-align:center; font-size:2.4rem; font-weight:900; color:#ffe39a; text-shadow:0 4px 0 #7a3b00,0 0 24px #000; animation:banner 1.3s ease both; }
+  @keyframes banner { 0%{transform:scale(.3);opacity:0} 20%{transform:scale(1.2);opacity:1} 30%,75%{transform:scale(1);opacity:1} 100%{transform:translateY(-30px);opacity:0} }
+  #toast { top:62px; bottom:auto; transform:translateX(-50%) translateY(-10px); } #toast.show { transform:translateX(-50%); }
+  .spark { position:fixed; z-index:125; width:10px; height:10px; border-radius:50%; pointer-events:none; }
+</style>
+<script>
+  // カードが前に飛び出す演出とコンボ
+  (() => {
+    let seen = null, round = null, tapped = null, combo = 0, lastMine = 0, reached = false;
+    document.getElementById("hand").addEventListener("click", e => {
+      const c = e.target.closest(".card");
+      if (c) tapped = c.getBoundingClientRect();
+    }, true);
+
+    function banner(text) {
+      const b = document.createElement("div");
+      b.className = "banner";
+      b.textContent = text;
+      document.body.appendChild(b);
+      setTimeout(() => b.remove(), 1300);
+    }
+    function burst(x, y, n) {
+      const colors = ["#ffe39a", "#ff7f9c", "#7fd8ff", "#fff"];
+      for (let i = 0; i < n; i++) {
+        const d = document.createElement("div"), a = Math.PI * 2 * i / n, r = 80 + Math.random() * 70;
+        d.className = "spark";
+        d.style.cssText = `left:${x}px;top:${y}px;background:${colors[i % 4]}`;
+        document.body.appendChild(d);
+        d.animate([{ transform: "scale(1.4)" }, { transform: `translate(${Math.cos(a) * r}px,${Math.sin(a) * r}px) scale(0)` }], { duration: 650, easing: "ease-out", fill: "forwards" }).onfinish = () => d.remove();
+      }
+    }
+    function fly(by) {
+      const field = document.getElementById("field-card");
+      const to = field.getBoundingClientRect();
+      const others = Object.entries(gameState.players || {}).filter(([id, p]) => id !== myId && p.name);
+      const opp = document.querySelectorAll(".opp-card")[others.findIndex(([id]) => id === by)];
+      const from = (by === myId ? tapped : opp?.getBoundingClientRect()) || to;
+      const card = field.cloneNode(true);
+      card.removeAttribute("id");
+      card.querySelectorAll("[id]").forEach(x => x.removeAttribute("id"));
+      card.classList.remove("bump");
+      card.classList.add("fly");
+      const face = (by === myId ? document.querySelector(".my-info .ava") : opp?.querySelector(".ava"));
+      if (face) card.appendChild(face.cloneNode(true));
+      card.style.left = to.left + to.width / 2 - 64 + "px";
+      card.style.top = to.top + to.height / 2 - 88 + "px";
+      document.body.appendChild(card);
+      const dx = from.left + from.width / 2 - (to.left + to.width / 2), dy = from.top + from.height / 2 - (to.top + to.height / 2);
+      card.animate([
+        { transform: `translate(${dx}px,${dy}px) scale(.5) rotate(-20deg)` },
+        { transform: "scale(1.5) rotate(5deg)", offset: .4 },
+        { transform: "scale(1.45)", offset: .75 },
+        { transform: "scale(1)" }
+      ], { duration: 800, easing: "ease-out" }).onfinish = () => card.remove();
+      setTimeout(() => burst(to.left + to.width / 2, to.top + to.height / 2, by === myId ? 14 + combo * 4 : 10), 320);
+    }
+
+    const game = updateGameUI;
+    updateGameUI = function () {
+      game();
+      if (!gameState || gameState.status !== "playing") return;
+      if (round !== gameState.roundId) {
+        round = gameState.roundId; seen = gameState.field?.id; combo = 0; lastMine = 0; reached = false;
+        banner("スタート！");
+        return;
+      }
+      const id = gameState.field?.id;
+      if (id !== seen) {
+        seen = id;
+        if (String(id).startsWith("r-")) banner("場がチェンジ！");
+        else {
+          if (gameState.lastBy === myId) {
+            combo = Date.now() - lastMine < 5000 ? combo + 1 : 1;
+            lastMine = Date.now();
+            if (combo >= 2) banner(`${combo}コンボ！`);
+          }
+          fly(gameState.lastBy);
+        }
+      }
+      const left = myHand.length + myDraw.length;
+      if (left === 1 && !reached) banner("リーチ！");
+      reached = left === 1;
+    };
+
+    // 「もう一度」で全員が待機画面に戻る
+    const lobby = updateLobbyUI;
+    updateLobbyUI = function () {
+      const active = document.querySelector(".screen.active")?.id;
+      if (active === "result-screen" || active === "game-screen") showScreen("lobby-screen");
+      document.getElementById("lobby-code").textContent = roomCode;
+      lobby();
     };
   })();
 </script>
