@@ -334,7 +334,7 @@
       <p id="boot-msg" class="status" style="white-space:pre-wrap">プログラムが動いていません。SafariかChromeで開いてください</p>
       <input type="text" id="room-word" placeholder="合言葉を決めて入力（例：ねこ123）" maxlength="12" autocomplete="off">
       <button class="btn" id="btn-create">この合言葉で遊ぶ</button>
-      <details class="rules"><summary>遊び方</summary>場の数に±した数のカードを出し、先に全部なくした人の勝ち（10をこえたら1に戻る）。最後の1枚は何でも出せます。<br>色つなぎ：同じ色を3回続けて出すと、残りが一番少ない相手に自分のカードが1枚渡ります。<br>お手つき：2回で、残りが一番多い相手のカードを2枚受け取ります。</details>
+      <details class="rules"><summary>遊び方</summary>場の数に±した数のカードを出し、先に全部なくした人の勝ち（10をこえたら1に戻る）。最後の1枚は何でも出せます。<br>色つなぎ：同じ色を3回続けて出すと、残りが一番少ない相手に自分のカードが1枚渡ります。<br>お手つき：2回で、残りが一番多い相手のカードを2枚受け取ります。<br>💀 DEATHモード：お手つき1回で即負け。残りが一番少ない相手の勝ちです。</details>
       <button class="btn btn-secondary" id="btn-stats">戦績・ランキング</button>
       <button class="menu-btn bgm-btn" style="margin-top:8px">♪ オフ</button>
       <p class="muted" style="margin-top:16px;">2〜4人 / スマホ専用</p>
@@ -594,7 +594,7 @@
           const ps = Object.values(cur?.players || {});
           // 使用中（接続中の人がいる、または作って10分以内）なら上書きしない
           if (ps.length && (ps.some(isActive) || Date.now() - cur.createdAt < 600000)) return;
-          return roomData;
+          return { ...roomData, settings: { death: window.deathPick || 0 } };
         }, undefined, false).finally(() => clearTimeout(slow));
         if (!made.committed) return joinRoom(wanted);
         document.getElementById("boot-msg").style.display = "none";
@@ -913,6 +913,13 @@
           const me = c.playerData?.[myId];
           if (c.status !== "playing" || c.pausedAt || !me) return;
           const next = { ...c, playerData: { ...c.playerData }, players: { ...c.players } };
+          if (c.settings?.death) {
+            // 即負け：残りが一番少ない相手の勝ちで終了
+            const win = Object.keys(c.players).filter(id => id !== myId && c.players[id].name)
+              .sort((a, b) => c.players[a].cardsLeft - c.players[b].cardsLeft)[0];
+            if (!win) return;
+            return { ...next, status: "finished", winner: win, winnerName: c.players[win].name, loser: myId, finishedAt: Date.now() };
+          }
           const count = (me.miss || 0) + 1;
           next.playerData[myId] = { ...me, miss: count % 2 };
           if (count < 2) return next;
@@ -1335,9 +1342,9 @@
 </script>
 <style>
   #title-screen { justify-content:safe center; }
-  #avatar-pick { display:grid; grid-template-columns:repeat(4,64px); gap:10px; justify-content:center; margin-bottom:6px; }
+  #avatar-pick { display:grid; grid-template-columns:repeat(4,70px); gap:10px; justify-content:center; margin-bottom:6px; }
   .ava { overflow:hidden; padding:0; width:48px; height:48px; flex:none; border-radius:50%; display:inline-grid; place-items:center; font-size:1.6rem; border:2px solid #fbf6e9; vertical-align:middle; }
-  #avatar-pick .ava { width:64px; height:64px; font-size:2rem; cursor:pointer; padding:0; opacity:.55; }
+  #avatar-pick .ava { width:70px; height:70px; font-size:2rem; cursor:pointer; padding:0; opacity:.55; }
   #avatar-pick .ava.on { opacity:1; border:4px solid var(--accent); transform:scale(1.08); }
   .player-item .ava { margin-right:10px; }
   .player-item span:nth-of-type(2) { flex:1; text-align:left; }
@@ -1346,53 +1353,68 @@
 <script>
   // キャラアイコン
   (() => {
-    // [名前, 背景, 髪, 目, 服, 後ろ髪, 前髪, かっこいい系, 飾り]
+    // 冒険者キャラ [名前, 背景, 髪, 目, 服]
     const AVATARS = [
-      ["ももか","#ffd1e1","#f27ba5","#b8326b","#fff","twin",0,false,"ribbon"],
-      ["そら","#c9ecff","#5ab0e8","#1769aa","#31548f","bob",0,false,"star"],
-      ["ひまり","#fff0b8","#f2b84b","#8a5a00","#e8604c","pony",2,false,"ribbon"],
-      ["るな","#e4d6ff","#8f73d9","#5b36b0","#3b2a66","long",0,false,"crown"],
-      ["レン","#24324f","#1f2430","#5fd0ff","#111827","short",1,true,"phones"],
-      ["カイ","#4a1520","#d63a3a","#ffc94d","#1f1f1f","short",1,true,""],
-      ["ユキ","#1d4a4f","#e8eef5","#3ddbc0","#243447","long",2,true,"glasses"],
-      ["クロ","#2d2540","#3a2f55","#ff5d73","#0f0c18","pony",2,true,"patch"]
+      ["魔女ルル","#5b2a9d","#f7a8d8","#7b2ff7","#2b1055"],
+      ["天使ミカ","#8fd3ff","#ffe58a","#1e90ff","#ffffff"],
+      ["狐巫女こはく","#ff8a5c","#fff4e0","#e0a100","#d7263d"],
+      ["人魚しずく","#0f8b8d","#5eead4","#0e7490","#ff9ecb"],
+      ["侍ジン","#7a1f2b","#23202b","#c9772b","#27406b"],
+      ["魔王ヴェル","#1a0a22","#c9c3d9","#ff1f4b","#3a0d18"],
+      ["騎士アーク","#1f4e9c","#e8b54a","#16a085","#b8c4d6"],
+      ["忍シノ","#123524","#3b4a63","#39d98a","#16181f"]
     ];
-    const BACK = {
-      twin: '<ellipse cx="17" cy="60" rx="11" ry="25"/><ellipse cx="83" cy="60" rx="11" ry="25"/><circle cx="50" cy="42" r="29"/>',
-      bob: '<path d="M21 45Q20 12 50 12T79 45L82 73Q66 80 50 70Q34 80 18 73Z"/>',
-      long: '<path d="M22 45Q20 12 50 12T78 45L86 95H14Z"/>',
-      pony: '<ellipse cx="78" cy="45" rx="12" ry="30" transform="rotate(-28 78 45)"/><circle cx="50" cy="42" r="28"/>',
-      short: '<circle cx="50" cy="42" r="28"/>'
-    };
-    const FRONT = [
-      "M25 50Q21 16 50 15T75 50L70 39L65 44L59 36L51 43L43 36L36 44L31 39Z",
-      "M24 48L19 29L31 30L29 13L43 20L53 6L60 19L77 12L72 28L84 32L75 50L68 35L62 47L54 32L45 46L40 34L30 45Z",
-      "M25 57Q17 15 52 15Q81 16 76 54L69 35Q55 46 32 49Q41 41 43 33Q32 40 25 57Z"
-    ];
-    const DECO = {
-      ribbon: '<path d="M68 22L55 14V31ZM68 22L82 13V30Z" fill="#e5345f"/><circle cx="68" cy="22" r="4" fill="#b81f48"/>',
-      star: '<path d="M70 22l3 6 7 1-5 5 1 7-6-3-6 3 1-7-5-5 7-1z" fill="#ffd53d"/>',
-      crown: '<path d="M38 17L36 3L44 10L50 1L56 10L64 3L62 17Z" fill="#ffd53d"/>',
-      phones: '<path d="M23 50Q20 10 50 10T77 50" fill="none" stroke="#5fd0ff" stroke-width="5"/><rect x="17" y="45" width="11" height="20" rx="5" fill="#5fd0ff"/><rect x="72" y="45" width="11" height="20" rx="5" fill="#5fd0ff"/>',
-      glasses: '<g fill="none" stroke="#222" stroke-width="1.8"><rect x="30" y="47" width="17" height="13" rx="4"/><rect x="53" y="47" width="17" height="13" rx="4"/><path d="M47 52h6"/></g>',
-      patch: '<path d="M27 38L74 58" stroke="#111" stroke-width="2"/><ellipse cx="61" cy="54" rx="9" ry="8" fill="#111"/>'
-    };
+    const O = 'stroke="#24102f" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"';
     function face(i) {
-      const [, bg, hair, eye, cloth, back, front, cool, deco] = AVATARS[i];
-      const eyes = [38, 62].map(x => cool
-        ? `<ellipse cx="${x}" cy="56" rx="6" ry="6.5" fill="${eye}"/><circle cx="${x}" cy="57" r="3" fill="#20142a"/><circle cx="${x-2}" cy="53.5" r="2.2" fill="#fff"/><path d="M${x-8} ${x<50?48:51}Q${x} 47 ${x+8} ${x<50?51:48}" fill="none" stroke="#2a1b2e" stroke-width="3" stroke-linecap="round"/>`
-        : `<ellipse cx="${x}" cy="56" rx="7.5" ry="10" fill="#2a1b2e"/><ellipse cx="${x}" cy="58" rx="6" ry="7.5" fill="${eye}"/><ellipse cx="${x}" cy="56" rx="3" ry="4" fill="#20142a"/><circle cx="${x-2.5}" cy="51" r="3.2" fill="#fff"/><circle cx="${x+3}" cy="61" r="1.6" fill="#fff"/><path d="M${x-9} 49Q${x} 41 ${x+9} 49" fill="none" stroke="#2a1b2e" stroke-width="2.6" stroke-linecap="round"/>`).join("");
+      const [, bg, hair, eye, cloth] = AVATARS[i];
+      const cool = i >= 4;
+      const back = [
+        `<path d="M22 50Q14 80 24 88L34 70H66L76 88Q86 80 78 50Z" fill="${hair}" ${O}/>`,
+        `<path d="M28 74Q2 80 3 50Q12 54 14 50Q10 64 24 62ZM72 74Q98 80 97 50Q88 54 86 50Q90 64 76 62Z" fill="#fff" ${O}/>`,
+        `<path d="M22 46Q10 92 34 90L38 70H62L66 90Q90 92 78 46Z" fill="${hair}" ${O}/>`,
+        `<path d="M22 46Q6 66 20 74Q6 88 26 96L40 70H60L74 96Q94 88 80 74Q94 66 78 46Z" fill="${hair}" ${O}/>`,
+        `<path d="M58 22Q92 0 90 46Q82 30 68 34Z" fill="${hair}" ${O}/>`,
+        `<path d="M22 50L10 94L34 76H66L90 94L78 50Z" fill="${hair}" ${O}/>`,
+        "",
+        `<path d="M70 34L96 26L84 40L98 48L74 46Z" fill="#e63950" ${O}/>`
+      ][i];
+      const eyes = [37, 63].map(x => {
+        const d = x < 50 ? -1 : 1;
+        return cool
+          ? `<path d="M${x - d * 9} 57L${x + d * 10} 50Q${x + d * 8} 63 ${x} 63Q${x - d * 7} 63 ${x - d * 9} 57Z" fill="#fff" ${O}/><ellipse cx="${x}" cy="57.5" rx="4" ry="5" fill="${eye}"/><circle cx="${x}" cy="58" r="1.8" fill="#24102f"/><circle cx="${x - 1.5}" cy="55.5" r="1.4" fill="#fff"/>`
+          : `<ellipse cx="${x}" cy="57" rx="8" ry="10" fill="#24102f"/><ellipse cx="${x}" cy="59" rx="6" ry="7" fill="${eye}"/><circle cx="${x - 2.5}" cy="52.5" r="3.6" fill="#fff"/><circle cx="${x + 3}" cy="62" r="1.8" fill="#fff"/>`;
+      }).join("");
+      const mouth = [
+        '<path d="M44 71Q47 75 50 71Q53 75 56 71" fill="none"',
+        '<path d="M43 70Q50 80 57 70Z" fill="#e8546e"',
+        '<path d="M44 70Q50 77 56 70Z" fill="#e8546e"',
+        '<ellipse cx="50" cy="73" rx="3.5" ry="4" fill="#e8546e"',
+        '<path d="M44 73H56" fill="none"',
+        '<path d="M43 70Q50 76 58 68L54 72L52 77L50 73Z" fill="#fff"',
+        '<path d="M44 71Q50 75 57 70" fill="none"',
+        '<path d="M46 72H54" fill="none"'
+      ][i] + ` ${O}/>`;
+      const top = [
+        `<path d="M8 34Q50 16 92 34Q50 44 8 34Z" fill="#3b1a78" ${O}/><path d="M27 31L48 3Q62 2 80 12Q66 12 72 30Q50 36 27 31Z" fill="#3b1a78" ${O}/><path d="M29 28Q50 33 71 27" fill="none" stroke="#ffd54a" stroke-width="4"/><path d="M50 18l2 5 5 .5-4 3.5 1 5-4-3-4 3 1-5-4-3.5 5-.5z" fill="#ffd54a"/>`,
+        `<ellipse cx="50" cy="10" rx="20" ry="6" fill="none" stroke="#ffd54a" stroke-width="4"/>`,
+        `<path d="M22 36L18 4L42 22ZM78 36L82 4L58 22Z" fill="${hair}" ${O}/><path d="M24 27L23 12L35 22ZM76 27L77 12L65 22Z" fill="#ff8fa3"/><path d="M28 66l7 2M28 71l7 0M72 66l-7 2M72 71l-7 0" stroke="#d7263d" stroke-width="2"/>`,
+        `<path d="M72 30Q84 12 92 30Q88 40 72 30Z" fill="#ff9ecb" ${O}/><path d="M73 30L86 20M73 30L90 27M73 30L84 35" stroke="#fff" stroke-width="1.5"/><g fill="#fff" opacity=".7"><circle cx="12" cy="24" r="5"/><circle cx="18" cy="12" r="3"/><circle cx="89" cy="68" r="4"/></g>`,
+        `<path d="M24 38Q50 30 76 38L75 45Q50 37 25 45Z" fill="#f4efe6" ${O}/><circle cx="50" cy="37.5" r="3.5" fill="#d7263d"/><path d="M66 63l8 9M73 63l-7 9" stroke="#b5485a" stroke-width="1.6"/>`,
+        `<path d="M28 32Q10 28 10 6Q22 20 40 22ZM72 32Q90 28 90 6Q78 20 60 22Z" fill="#8b0f2a" ${O}/><path d="M50 30l4 6-4 6-4-6z" fill="#ff1f4b"/>`,
+        `<path d="M50 14Q62 -4 82 6Q68 6 62 20Z" fill="#e63950" ${O}/><path d="M20 52Q14 12 50 12T80 52L72 36H28Z" fill="#cbd5e6" ${O}/><path d="M28 36H72M50 13V36" stroke="#e8b54a" stroke-width="3"/>`,
+        `<path d="M24 36H76V46H24Z" fill="#2a2f3d" ${O}/><rect x="38" y="35" width="24" height="12" rx="2" fill="#cbd5e6" ${O}/><path d="M46 44Q50 34 54 42" fill="none" stroke="#24102f" stroke-width="1.8"/><path d="M25 64Q50 72 75 64Q70 86 50 88Q30 86 25 64Z" fill="#20242f" ${O}/>`
+      ][i];
       return `<svg viewBox="0 0 100 100" width="100%" height="100%" aria-hidden="true"><rect width="100" height="100" fill="${bg}"/>
-        <circle cx="14" cy="18" r="3" fill="#fff" opacity=".7"/><circle cx="88" cy="28" r="2" fill="#fff" opacity=".7"/>
-        <g fill="${hair}">${BACK[back]}</g>
-        <path d="M22 102Q26 82 50 82T78 102Z" fill="${cloth}"/>
-        <path d="M44 72h12v12q-6 6-12 0z" fill="#f6c9ab"/>
-        <path d="M26 47Q26 22 50 22T74 47Q75 66 62 75Q56 81 50 81T38 75Q25 66 26 47Z" fill="#ffe4d0"/>
+        <path d="M50 45L0 8V30ZM50 45L100 8V30ZM50 45L0 75V100ZM50 45L100 75V100ZM50 45L38 0H62Z" fill="#fff" opacity=".12"/>
+        ${back}
+        <path d="M20 104Q22 82 50 80T80 104Z" fill="${cloth}" ${O}/>
+        <path d="M40 82L50 92L60 82" fill="none" stroke="#ffd54a" stroke-width="3"/>
+        <path d="M23 50Q23 24 50 24T77 50Q78 70 64 78Q50 86 36 78Q22 70 23 50Z" fill="#ffe3cf" ${O}/>
         ${eyes}
-        <g fill="#ff7f9c" opacity="${cool ? ".25" : ".6"}"><ellipse cx="31" cy="67" rx="6" ry="3.5"/><ellipse cx="69" cy="67" rx="6" ry="3.5"/></g>
-        ${cool ? '<path d="M45 72Q51 75 57 70" fill="none" stroke="#8a3b45" stroke-width="2.2" stroke-linecap="round"/>' : '<path d="M45 69Q50 71 55 69Q54 76 50 76T45 69Z" fill="#c84a62"/>'}
-        <path d="${FRONT[front]}" fill="${hair}"/>
-        <path d="M33 27Q44 19 61 23" fill="none" stroke="#fff" stroke-width="3.5" stroke-linecap="round" opacity=".45"/>${DECO[deco] || ""}</svg>`;
+        <g fill="#ff6f91" opacity="${cool ? ".2" : ".6"}"><ellipse cx="29" cy="69" rx="5" ry="3"/><ellipse cx="71" cy="69" rx="5" ry="3"/></g>
+        ${mouth}
+        <path d="${cool ? "M22 54Q14 18 50 18T78 54L68 34L66 48L55 32L47 50L42 33L32 47L31 37Z" : "M23 52Q18 20 50 20T77 52Q68 48 65 37Q58 48 50 45Q52 40 51 35Q44 48 34 46Q35 42 34 38Q28 42 23 52Z"}" fill="${hair}" ${O}/>
+        ${top}</svg>`;
     }
     function avatar(i, tag = "span") {
       const k = AVATARS[i] ? i : 0;
@@ -1624,7 +1646,7 @@
           const pos = document.createElement("span"), nm = document.createElement("span"), left = document.createElement("span");
           pos.className = "rank-pos"; pos.textContent = `${i + 1}位`;
           nm.className = "rank-name"; nm.textContent = p.name;
-          left.textContent = i ? `残り${p.cardsLeft}枚` : "上がり";
+          left.textContent = i ? `残り${p.cardsLeft}枚` : gameState.loser ? "勝ち" : "上がり";
           row.append(pos, icon, nm, left);
           box.appendChild(row);
         });
@@ -1739,6 +1761,7 @@
   select { background:#1c0b33; color:var(--text); border:2px solid #c8901f; border-radius:10px; padding:6px 10px; font:inherit; }
   #lobby-screen { overflow-y:auto; } #player-list { flex:none; }
   .fly.field-card { overflow:visible !important; }
+  #finish { white-space:pre-line; line-height:1.6; }
   #finish { position:fixed; inset:0; z-index:105; display:grid; place-items:center; background:#07020fcc; font-size:2.6rem; font-weight:900; color:var(--accent); text-align:center; text-shadow:0 0 24px #ffb52e; padding:20px; }
 </style>
 <script>
@@ -1774,7 +1797,7 @@
     const room = document.createElement("div");
     room.id = "room-settings";
     room.className = "panel";
-    room.innerHTML = '<label>最初の手札<select data-k="hand"><option value="3">3枚</option><option value="4">4枚</option><option value="5">5枚</option></select></label><label>1人の枚数<select data-k="total"><option value="15">15枚（短め）</option><option value="25">25枚（ふつう）</option><option value="99">全部（長め）</option></select></label>';
+    room.innerHTML = '<label>最初の手札<select data-k="hand"><option value="3">3枚</option><option value="4">4枚</option><option value="5">5枚</option></select></label><label>1人の枚数<select data-k="total"><option value="15">15枚（短め）</option><option value="25">25枚（ふつう）</option><option value="99">全部（長め）</option></select></label><label>モード<select data-k="death"><option value="0">ふつう</option><option value="1">💀 DEATH（お手つき即負け）</option></select></label>';
     const start = document.getElementById("btn-start");
     start.parentNode.insertBefore(room, start);
     room.addEventListener("change", e => {
@@ -1841,7 +1864,7 @@
       lobby();
       const set = gameState.settings || {};
       room.querySelectorAll("select").forEach(el => {
-        el.value = set[el.dataset.k] ?? (el.dataset.k === "hand" ? 4 : 99);
+        el.value = set[el.dataset.k] ?? { hand: 4, total: 99, death: 0 }[el.dataset.k];
         el.disabled = !isHost;
       });
       const waiting = Object.values(gameState.players || {}).filter(p => isActive(p) && p.ready === false).length;
@@ -1861,7 +1884,7 @@
       again.disabled = home.disabled = true;
       const f = document.createElement("div");
       f.id = "finish";
-      f.textContent = `${gameState.winnerName}さん 上がり！`;
+      f.textContent = gameState.loser ? `💀 DEATH 💀\nお手つき負け\n${gameState.players[gameState.loser]?.name}` : `${gameState.winnerName}さん 上がり！`;
       document.body.appendChild(f);
       sfx("finish");
       setTimeout(() => f.remove(), 2200);
@@ -1876,7 +1899,7 @@
         if (c.status === "finished") {
           const players = {};
           Object.entries(c.players || {}).forEach(([id, p]) => players[id] = { ...p, ready: false });
-          next = { ...c, players, status: "lobby", field: null, playerData: null, winner: null, winnerName: null, lastBy: null, gift: null, penalty: null, createdAt: Date.now() };
+          next = { ...c, players, status: "lobby", field: null, playerData: null, winner: null, winnerName: null, loser: null, lastBy: null, gift: null, penalty: null, createdAt: Date.now() };
         }
         if (next.status !== "lobby" || !next.players?.[myId]) return;
         return { ...next, players: { ...next.players, [myId]: { ...next.players[myId], ready: true } } };
@@ -1966,10 +1989,10 @@
       isHost = true;
       roomCode = "CPU対戦";
       const players = { me: { name: myName, icon: myIcon, ready: true, cardsLeft: 0 } };
-      [["CPUレン", 4], ["CPUユキ", 6], ["CPUそら", 1]].slice(0, count).forEach(([name, icon], k) => {
+      [["CPUジン", 4], ["CPUアーク", 6], ["CPUミカ", 1]].slice(0, count).forEach(([name, icon], k) => {
         players["cpu" + k] = { name, icon, ready: true, cardsLeft: 0, cpu: true };
       });
-      const room = localRoom({ status: "lobby", host: "me", players, createdAt: Date.now() });
+      const room = localRoom({ status: "lobby", host: "me", players, createdAt: Date.now(), settings: { death: window.deathPick || 0 } });
       roomRef = room;
       document.body.classList.add("cpu-mode");
       document.getElementById("lobby-code").textContent = roomCode;
@@ -2003,5 +2026,158 @@
     };
   })();
 </script>
+<style>body.death { background:radial-gradient(ellipse at 50% 0,#8b0a1e,#2a0309 50%,#050002); }</style>
+<script>
+  (() => {
+    const game = updateGameUI;
+    updateGameUI = function () {
+      game();
+      const on = !!gameState?.settings?.death && gameState.status === "playing";
+      document.body.classList.toggle("death", on);
+      const info = document.querySelector(".chain");
+      if (on && info) info.textContent = info.textContent.replace(/✕\d\/2/, "💀即負け");
+    };
+    const result = showResult;
+    showResult = function () { document.body.classList.remove("death"); result(); };
+  })();
+</script>
+<style>
+  #mode-pick { width:100%; margin:0 0 10px; padding:8px; border-radius:16px; border:2px solid #c8901f; background:#0008; }
+  #mode-pick .row { display:flex; gap:6px; }
+  #mode-pick button { flex:1; padding:10px 4px; border-radius:11px; border:2px solid transparent; background:#2a1248; color:#c9b6e8; font:inherit; font-weight:900; }
+  #mode-pick button.on { background:linear-gradient(#ffe9a3,#d99a2b); color:#2a1400; border-color:#fff; }
+  #mode-pick button.on[data-d="1"] { background:linear-gradient(#ff3b5c,#8b0a1e); color:#fff; box-shadow:0 0 18px #ff1f4b; }
+  #mode-pick p { margin:8px 2px 0; font-size:.82rem; line-height:1.6; }
+  body.death #mode-pick { border-color:#ff3b5c; }
+  #lobby-rule { width:100%; margin:6px 0; padding:8px; border-radius:12px; text-align:center; font-weight:900; font-size:.85rem; background:#8b0a1e; border:2px solid #ff3b5c; color:#fff; }
+</style>
+<script>
+  (() => {
+    window.deathPick = 0;
+    const box = document.createElement("div");
+    box.id = "mode-pick";
+    box.innerHTML = '<div class="row"><button type="button" data-d="0">ふつう</button><button type="button" data-d="1">💀 DEATHモード</button></div><p></p>';
+    const pick = document.getElementById("avatar-pick");
+    pick.parentNode.insertBefore(box, pick);
+    function choose(d) {
+      deathPick = d;
+      box.querySelectorAll("button").forEach(b => {
+        const on = Number(b.dataset.d) === d;
+        b.classList.toggle("on", on);
+        b.setAttribute("aria-pressed", on);
+      });
+      box.querySelector("p").innerHTML = d
+        ? "<b>お手つき1回で即負け！</b><br>出せないカードを押した瞬間にゲーム終了。残りが一番少ない相手の勝ちです。"
+        : "お手つき2回で、相手のカードを2枚受け取ります。<br>（DEATHは、お手つき1回で即負け）";
+      document.body.classList.toggle("death", !!d);
+    }
+    box.addEventListener("click", e => { const b = e.target.closest("button"); if (b) choose(Number(b.dataset.d)); });
+    choose(0);
+
+    // タイトルに戻ったら選んだモードの色にする
+    const show = showScreen;
+    showScreen = function (id) {
+      show(id);
+      if (id === "title-screen") choose(deathPick);
+      else if (id !== "game-screen") document.body.classList.remove("death");
+    };
+
+    const rule = document.createElement("div");
+    rule.id = "lobby-rule";
+    rule.textContent = "💀 DEATHモード：お手つき1回で即負け！";
+    const start = document.getElementById("btn-start");
+    start.parentNode.insertBefore(rule, start);
+    const lobby = updateLobbyUI;
+    updateLobbyUI = function () {
+      lobby();
+      rule.style.display = gameState?.settings?.death ? "block" : "none";
+    };
+  })();
+</script>
+<script>
+  // ランダムマッチ：決まった20部屋の中から、空いている待機部屋を探す
+  (() => {
+    const isRandom = () => !!roomCode && roomCode.startsWith("random-");
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "btn";
+    btn.textContent = "🎲 ランダムマッチ";
+    const word = document.getElementById("room-word");
+    word.parentNode.insertBefore(btn, word);
+
+    btn.onclick = async () => {
+      if (!firebaseReady) return toast("サーバーに接続できません");
+      btn.disabled = true;
+      btn.textContent = "相手を探しています…";
+      const name = document.getElementById("nickname").value.trim() || "プレイヤー";
+      const id = "p_" + Math.random().toString(36).slice(2, 10);
+      const death = window.deathPick || 0;
+      const me = { name, icon: myIcon, ready: true, cardsLeft: 0, online: true };
+      const actives = d => Object.values(d?.players || {}).filter(isActive).length;
+      const open = d => d?.status === "lobby" && actives(d) >= 1 && actives(d) < 4;
+      const keys = Array.from({ length: 20 }, (_, i) => `random-${death}-${i + 1}`);
+      try {
+        // 先に待っている人がいる部屋を探し、なければ自分が作る
+        const rooms = await Promise.all(keys.map(async k => (await db.ref("rooms/" + k).once("value")).val()));
+        const order = [...keys.filter((_, i) => open(rooms[i])), ...keys.filter((_, i) => !actives(rooms[i]))];
+        for (const key of order) {
+          const ref = db.ref("rooms/" + key);
+          const res = await ref.transaction(c => {
+            if (open(c)) return { ...c, players: { ...c.players, [id]: me } };
+            if (actives(c)) return;
+            return { status: "lobby", host: id, players: { [id]: me }, createdAt: Date.now(), settings: { death } };
+          }, undefined, false);
+          if (!res.committed) continue;
+          myName = name;
+          myId = id;
+          roomCode = key;
+          roomRef = ref;
+          isHost = res.snapshot.val().host === id;
+          showScreen("lobby-screen");
+          listenRoom();
+          return;
+        }
+        toast("混み合っています。少し待ってね");
+      } catch (e) {
+        console.error(e);
+        toast("ランダムマッチに失敗しました");
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "🎲 ランダムマッチ";
+      }
+    };
+
+    // 2人以上そろったら自動で開始
+    let left = null, count = 0;
+    const lobby = updateLobbyUI;
+    updateLobbyUI = function () {
+      lobby();
+      document.body.classList.toggle("random-mode", isRandom());
+      if (isRandom()) document.getElementById("lobby-code").textContent = "ランダム対戦";
+    };
+    setInterval(() => {
+      const players = Object.values(gameState?.players || {}).filter(isActive);
+      if (!isRandom() || gameState?.status !== "lobby" || !document.getElementById("lobby-screen").classList.contains("active")) {
+        left = null;
+        return;
+      }
+      const status = document.getElementById("lobby-status");
+      if (players.length < 2) { left = null; status.textContent = "対戦相手を待っています…"; return; }
+      if (players.some(p => p.ready === false)) { left = null; return; }
+      if (left === null || players.length !== count) left = players.length === 4 ? 2 : 6;
+      count = players.length;
+      status.textContent = `${count}人そろいました。あと${Math.max(left, 0)}秒で開始`;
+      if (left-- <= 0 && isHost) { left = null; startGame(); }
+    }, 1000);
+
+    const game = updateGameUI;
+    updateGameUI = function () {
+      game();
+      if (isRandom()) document.getElementById("game-room").textContent = "ランダム";
+    };
+  })();
+</script>
+<style>body.random-mode #lobby-screen .room-code-display + p { display:none; }
+  body.random-mode .room-code-display { font-size:1.5rem; letter-spacing:0; }</style>
 </body>
 </html>
