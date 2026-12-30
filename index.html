@@ -334,7 +334,7 @@
       <p id="boot-msg" class="status" style="white-space:pre-wrap">プログラムが動いていません。SafariかChromeで開いてください</p>
       <input type="text" id="room-word" placeholder="合言葉を決めて入力（例：ねこ123）" maxlength="12" autocomplete="off">
       <button class="btn" id="btn-create">この合言葉で遊ぶ</button>
-      <details class="rules"><summary>遊び方</summary>場の数に±した数のカードを出し、先に全部なくした人の勝ち（10をこえたら1に戻る）。最後の1枚は何でも出せます。<br>色つなぎ：同じ色を3回続けて出すと、残りが一番少ない相手に自分のカードが1枚渡ります。</details>
+      <details class="rules"><summary>遊び方</summary>場の数に±した数のカードを出し、先に全部なくした人の勝ち（10をこえたら1に戻る）。最後の1枚は何でも出せます。<br>色つなぎ：同じ色を3回続けて出すと、残りが一番少ない相手に自分のカードが1枚渡ります。<br>お手つき：2回で、残りが一番多い相手のカードを2枚受け取ります。</details>
       <button class="btn btn-secondary" id="btn-stats">戦績・ランキング</button>
       <button class="menu-btn bgm-btn" style="margin-top:8px">♪ オフ</button>
       <p class="muted" style="margin-top:16px;">2〜4人 / スマホ専用</p>
@@ -721,14 +721,16 @@
           if (!current || current.status !== "lobby") return;
           const players = Object.keys(current.players || {}).filter(id => isActive(current.players[id]));
           if (players.length < 2 || players.length > 4) return;
+          if (players.some(id => current.players[id].ready === false)) return; // 結果を見ている人を待つ
           const deck = createDeck();
           const field = deck.pop();
           const playerData = {};
           players.forEach(pid => playerData[pid] = { hand: [], draw: [] });
           let i = 0;
-          while (deck.length) playerData[players[i++ % players.length]].draw.push(deck.pop());
+          const { hand: handSize = 4, total = 99 } = current.settings || {};
+          while (deck.length && playerData[players[i % players.length]].draw.length < total) playerData[players[i++ % players.length]].draw.push(deck.pop());
           players.forEach(pid => {
-            for (let k = 0; k < 4 && playerData[pid].draw.length; k++) {
+            for (let k = 0; k < handSize && playerData[pid].draw.length; k++) {
               playerData[pid].hand.push(playerData[pid].draw.pop());
             }
           });
@@ -738,7 +740,7 @@
           });
           return { ...current, status: "playing", field, playerData, players: updatedPlayers, startedAt: Date.now(), roundId: `${Date.now()}-${Math.random().toString(36).slice(2,7)}` };
         }, undefined, false);
-        if (!result.committed) toast("開始できませんでした。人数やルーム状態を確認してください。");
+        if (!result.committed) toast("開始できません。全員が待機画面に戻るのを待ってね");
       } catch (e) {
         console.error(e);
         toast("ゲーム開始に失敗しました");
@@ -898,6 +900,40 @@
       next.gift = { id: card.id, from: me, to: target };
     }
 
+    let fieldSeenId = null, fieldChangedAt = 0;
+    // お手つき2回で、残りが一番多い相手のカードを2枚受け取る
+    async function miss() {
+      if (Date.now() - fieldChangedAt < 700) return toast("場が変わったよ");
+      actionBusy = true;
+      window.sfx?.("miss");
+      toast("お手つき！");
+      try {
+        await roomRef.transaction(c => {
+          if (!c) return c;
+          const me = c.playerData?.[myId];
+          if (c.status !== "playing" || c.pausedAt || !me) return;
+          const next = { ...c, playerData: { ...c.playerData }, players: { ...c.players } };
+          const count = (me.miss || 0) + 1;
+          next.playerData[myId] = { ...me, miss: count % 2 };
+          if (count < 2) return next;
+          const from = Object.keys(c.players).filter(id => id !== myId && c.playerData[id] && c.players[id].name)
+            .sort((a, b) => c.players[b].cardsLeft - c.players[a].cardsLeft)[0];
+          if (!from) return next;
+          const hand = [...(c.playerData[from].hand || [])], draw = [...(c.playerData[from].draw || [])], got = [];
+          while (got.length < 2 && hand.length + draw.length > 1) got.push(draw.length ? draw.pop() : hand.pop());
+          next.playerData[from] = { ...c.playerData[from], hand, draw };
+          next.playerData[myId].hand = [...(me.hand || []), ...got];
+          next.players[from] = { ...c.players[from], cardsLeft: hand.length + draw.length };
+          next.players[myId] = { ...c.players[myId], cardsLeft: next.playerData[myId].hand.length + (me.draw || []).length };
+          next.penalty = { id: Date.now(), from, to: myId, n: got.length };
+          return next;
+        }, undefined, false);
+      } catch (e) {
+        console.error(e);
+      }
+      setTimeout(() => actionBusy = false, 500);
+    }
+
     function renderHand() {
       const handEl = document.getElementById("hand");
       handEl.innerHTML = "";
@@ -927,7 +963,7 @@
       if (!selected) return;
       const targets = getTargets(gameState.field.value, gameState.field.mod);
       if (myHand.length + myDraw.length > 1 && !targets.includes(selected.value)) {
-        toast("その数字は出せないよ");
+        miss();
         return;
       }
       actionBusy = true;
@@ -1174,7 +1210,7 @@
       const o = ctx.createOscillator(), g = ctx.createGain();
       o.type = type;
       o.frequency.value = 440 * Math.pow(2, (midi - 69) / 12);
-      g.gain.setValueAtTime(vol, time);
+      g.gain.setValueAtTime(Math.max(0.001, vol * (window.opt?.bgm ?? 1)), time);
       g.gain.exponentialRampToValueAtTime(0.001, time + len);
       o.connect(g).connect(ctx.destination);
       o.start(time);
@@ -1237,7 +1273,7 @@
         const o = ac.createOscillator(), g = ac.createGain(), t = ac.currentTime + i * gap;
         o.type = type;
         o.frequency.value = f;
-        g.gain.setValueAtTime(0.2, t);
+        g.gain.setValueAtTime(Math.max(0.001, 0.2 * (window.opt?.sfx ?? 1)), t);
         g.gain.exponentialRampToValueAtTime(0.001, t + len);
         o.connect(g).connect(ac.destination);
         o.start(t);
@@ -1509,7 +1545,7 @@
     const lobby = updateLobbyUI;
     updateLobbyUI = function () {
       const active = document.querySelector(".screen.active")?.id;
-      if (active === "result-screen" || active === "game-screen") showScreen("lobby-screen");
+      if (active === "game-screen") showScreen("lobby-screen");
       document.getElementById("lobby-code").textContent = roomCode;
       lobby();
     };
@@ -1638,7 +1674,7 @@
       return el;
     }
     function particles(x, y, n, spread, rain) {
-      if (calm) return;
+      if (calm || window.opt?.calm) return;
       for (let i = 0; i < n; i++) {
         const p = add("spark"), size = 6 + rand(12), a = rand(Math.PI * 2), r = 40 + rand(spread);
         const sx = rain ? rand(innerWidth) : x, sy = rain ? -30 : y;
@@ -1650,7 +1686,7 @@
       }
     }
     function boom(power) {
-      if (calm) return;
+      if (calm || window.opt?.calm) return;
       const f = add("flash");
       f.animate([{ opacity: Math.min(.25 + power * .08, .55) }, { opacity: 0 }], { duration: 420, fill: "forwards" }).onfinish = () => f.remove();
       const d = 4 + power * 3;
@@ -1693,6 +1729,162 @@
       boom(5);
       praise("大勝利！！");
       particles(0, 0, 90, 0, true);
+    };
+  })();
+</script>
+<style>
+  .settings { width:100%; margin:4px 0; font-size:.85rem; } .settings summary { text-align:center; color:var(--accent); cursor:pointer; }
+  .settings label, #room-settings label { display:flex; align-items:center; justify-content:space-between; gap:10px; margin:8px 0; font-size:.85rem; }
+  .settings input[type=range] { flex:1; max-width:60%; padding:0; }
+  select { background:#1c0b33; color:var(--text); border:2px solid #c8901f; border-radius:10px; padding:6px 10px; font:inherit; }
+  #lobby-screen { overflow-y:auto; } #player-list { flex:none; }
+  .fly.field-card { overflow:visible !important; }
+  #finish { position:fixed; inset:0; z-index:105; display:grid; place-items:center; background:#07020fcc; font-size:2.6rem; font-weight:900; color:var(--accent); text-align:center; text-shadow:0 0 24px #ffb52e; padding:20px; }
+</style>
+<script>
+  (() => {
+    // 設定（端末ごとに保存）
+    window.opt = { bgm: 1, sfx: 1, calm: false };
+    try { Object.assign(opt, JSON.parse(localStorage.getItem("ucg_opt") || "{}")); } catch (_) {}
+    const boxes = [];
+    function settings(parent, before) {
+      const d = document.createElement("details");
+      d.className = "settings";
+      d.innerHTML = '<summary>⚙ 設定</summary><label>BGM音量<input type="range" data-k="bgm" min="0" max="2" step="0.1"></label><label>効果音の音量<input type="range" data-k="sfx" min="0" max="2" step="0.1"></label><label>演出をひかえめに<input type="checkbox" data-k="calm"></label>';
+      parent.insertBefore(d, before);
+      boxes.push(d);
+      d.addEventListener("input", e => {
+        const k = e.target.dataset.k;
+        opt[k] = e.target.type === "checkbox" ? e.target.checked : Number(e.target.value);
+        try { localStorage.setItem("ucg_opt", JSON.stringify(opt)); } catch (_) {}
+        sync();
+      });
+    }
+    function sync() {
+      boxes.forEach(d => d.querySelectorAll("input").forEach(i => {
+        if (i.type === "checkbox") i.checked = opt[i.dataset.k];
+        else i.value = opt[i.dataset.k];
+      }));
+    }
+    settings(document.getElementById("title-screen"), document.getElementById("btn-stats"));
+    settings(document.getElementById("pause-menu"), document.getElementById("btn-quit"));
+    sync();
+
+    // ホストが決めるルール
+    const room = document.createElement("div");
+    room.id = "room-settings";
+    room.className = "panel";
+    room.innerHTML = '<label>最初の手札<select data-k="hand"><option value="3">3枚</option><option value="4">4枚</option><option value="5">5枚</option></select></label><label>1人の枚数<select data-k="total"><option value="15">15枚（短め）</option><option value="25">25枚（ふつう）</option><option value="99">全部（長め）</option></select></label>';
+    const start = document.getElementById("btn-start");
+    start.parentNode.insertBefore(room, start);
+    room.addEventListener("change", e => {
+      if (isHost) roomRef?.child("settings/" + e.target.dataset.k).set(Number(e.target.value));
+    });
+
+    // 効果音
+    let ac = null;
+    document.addEventListener("pointerdown", () => {
+      ac = ac || new (window.AudioContext || window.webkitAudioContext)();
+      ac.resume();
+    });
+    const SOUNDS = {
+      tap: [[1200], .0, .04, "sine", .06],
+      miss: [[180, 120], .12, .22, "sawtooth", .18],
+      penalty: [[600, 450, 300, 150], .08, .15, "square", .1],
+      gift: [[700, 930, 1240, 1660], .06, .15, "sine", .18],
+      finish: [[523, 659, 784, 1047, 1319], .09, .5, "triangle", .2]
+    };
+    window.sfx = (name, up = 0) => {
+      if (!ac || !opt.sfx) return;
+      const [freqs, gap, len, type, vol] = SOUNDS[name] || [[660, 990, 1320], .05, .14, "square", .08];
+      freqs.forEach((f, i) => {
+        const o = ac.createOscillator(), g = ac.createGain(), t = ac.currentTime + i * gap;
+        o.type = type;
+        o.frequency.value = f * (1 + up * .12);
+        g.gain.setValueAtTime(vol * opt.sfx, t);
+        g.gain.exponentialRampToValueAtTime(0.001, t + len);
+        o.connect(g).connect(ac.destination);
+        o.start(t);
+        o.stop(t + len);
+      });
+    };
+    document.addEventListener("click", e => { if (e.target.closest("button")) sfx("tap"); });
+
+    let penaltySeen = null, giftSeen = null, combo = 0, last = 0, endRound = null;
+    const game = updateGameUI;
+    updateGameUI = function () {
+      if (gameState?.status === "playing" && gameState.field?.id !== fieldSeenId) {
+        fieldSeenId = gameState.field?.id;
+        fieldChangedAt = Date.now();
+        if (gameState.lastBy === myId) {
+          combo = Date.now() - last < 5000 ? combo + 1 : 1;
+          last = Date.now();
+          sfx("combo", Math.min(combo, 6));
+        }
+      }
+      game();
+      if (gameState?.status !== "playing") return;
+      const p = gameState.penalty, g = gameState.gift;
+      const name = id => id === myId ? "あなた" : gameState.players[id]?.name;
+      if (g && g.id !== giftSeen) { giftSeen = g.id; sfx("gift"); }
+      if (p && p.id !== penaltySeen) {
+        penaltySeen = p.id;
+        sfx("penalty");
+        toast(`お手つき2回！ ${name(p.to)}が${name(p.from)}から${p.n}枚受け取った`, 3000);
+      }
+      const info = document.querySelector(".chain");
+      if (info) info.textContent += `　✕${gameState.playerData?.[myId]?.miss || 0}/2`;
+    };
+
+    const lobby = updateLobbyUI;
+    updateLobbyUI = function () {
+      lobby();
+      const set = gameState.settings || {};
+      room.querySelectorAll("select").forEach(el => {
+        el.value = set[el.dataset.k] ?? (el.dataset.k === "hand" ? 4 : 99);
+        el.disabled = !isHost;
+      });
+      const waiting = Object.values(gameState.players || {}).filter(p => isActive(p) && p.ready === false).length;
+      if (waiting) {
+        start.disabled = true;
+        document.getElementById("lobby-status").textContent = `${waiting}人が結果を見ています…`;
+      }
+    };
+
+    // 上がりの瞬間を見せてから結果へ。誤タップ防止つき
+    const again = document.getElementById("btn-again"), home = document.getElementById("btn-home");
+    const result = showResult;
+    showResult = function () {
+      if (endRound === gameState.roundId) return result();
+      endRound = gameState.roundId;
+      result();
+      again.disabled = home.disabled = true;
+      const f = document.createElement("div");
+      f.id = "finish";
+      f.textContent = `${gameState.winnerName}さん 上がり！`;
+      document.body.appendChild(f);
+      sfx("finish");
+      setTimeout(() => f.remove(), 2200);
+      setTimeout(() => again.disabled = home.disabled = false, 3500);
+    };
+
+    again.onclick = async () => {
+      if (!roomRef) return;
+      await roomRef.transaction(c => {
+        if (!c) return c;
+        let next = c;
+        if (c.status === "finished") {
+          const players = {};
+          Object.entries(c.players || {}).forEach(([id, p]) => players[id] = { ...p, ready: false });
+          next = { ...c, players, status: "lobby", field: null, playerData: null, winner: null, winnerName: null, lastBy: null, gift: null, penalty: null, createdAt: Date.now() };
+        }
+        if (next.status !== "lobby" || !next.players?.[myId]) return;
+        return { ...next, players: { ...next.players, [myId]: { ...next.players[myId], ready: true } } };
+      }, undefined, false);
+      if (gameState?.status === "lobby") {
+        showScreen("lobby-screen");
+        updateLobbyUI();
+      }
     };
   })();
 </script>
